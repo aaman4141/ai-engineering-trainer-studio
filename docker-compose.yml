@@ -1,0 +1,58 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_HOST=localhost
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=UTC
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      - ollama
+
+  trainer-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trainer-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=3000
+      - N8N_CHAT_WEBHOOK=http://n8n:5678/webhook/trainer-chat
+      - N8N_SCRIPT_WEBHOOK=http://n8n:5678/webhook/trainer-video-script
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:7b
+      - LLM_MODE=auto
+      # Uncomment to run with a free cloud LLM instead of Ollama:
+      # - LLM_API_BASE=https://api.groq.com/openai/v1
+      # - LLM_API_KEY=your_api_key_here
+      # - LLM_MODEL=llama-3.3-70b-versatile
+    volumes:
+      - trainer_videos:/app/trainer-app/videos
+    depends_on:
+      - ollama
+      - n8n
+
+volumes:
+  ollama_data:
+  n8n_data:
+  trainer_videos:

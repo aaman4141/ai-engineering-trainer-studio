@@ -1,0 +1,6 @@
+video-engine/.venv
+trainer-app/videos
+.env
+.git
+*.log
+.DS_Store

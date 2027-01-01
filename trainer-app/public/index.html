@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Engineering Trainer Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">⚡</div>
+        <div>
+          <div class="brand-title">Trainer Studio</div>
+          <div class="brand-sub">n8n • Ollama • Video AI</div>
+        </div>
+      </div>
+
+      <!-- Health Status -->
+      <div class="status-panel">
+        <div class="status-row">
+          <span class="dot" id="dot-n8n"></span>
+          <span>n8n Backend</span>
+          <span class="status-val" id="txt-n8n">Checking</span>
+        </div>
+        <div class="status-row">
+          <span class="dot" id="dot-ollama"></span>
+          <span>Ollama LLM</span>
+          <span class="status-val" id="txt-ollama">Checking</span>
+        </div>
+        <div class="status-row">
+          <span class="dot" id="dot-video"></span>
+          <span>Video Engine</span>
+          <span class="status-val" id="txt-video">Checking</span>
+        </div>
+      </div>
+
+      <!-- Journey Stepper -->
+      <div class="section-label">LEARNING JOURNEY</div>
+      <ol class="stepper" id="stepper">
+        <li data-phase="onboarding" class="active"><span class="step-num">1</span><span>Topic & Goal</span></li>
+        <li data-phase="diagnostic"><span class="step-num">2</span><span>Adaptive Probing <em id="diag-count"></em></span></li>
+        <li data-phase="planning"><span class="step-num">3</span><span>Training Plan</span></li>
+        <li data-phase="training"><span class="step-num">4</span><span>Video & Labs <em id="mod-count"></em></span></li>
+        <li data-phase="post_assessment"><span class="step-num">5</span><span>Post-Assessment <em id="post-count"></em></span></li>
+        <li data-phase="completed"><span class="step-num">6</span><span>Mastery Report</span></li>
+      </ol>
+
+      <!-- Live Learner Profile -->
+      <div class="profile-card">
+        <div class="profile-row">
+          <span class="muted">Topic</span>
+          <strong id="prof-topic">—</strong>
+        </div>
+        <div class="profile-row">
+          <span class="muted">Level</span>
+          <span class="level-badge" id="prof-level">Unassessed</span>
+        </div>
+        <div class="score-grid">
+          <div class="score-box">
+            <div class="score-label">Pre-Score</div>
+            <div class="score-val" id="prof-pre">—</div>
+          </div>
+          <div class="score-box">
+            <div class="score-label">Post-Score</div>
+            <div class="score-val" id="prof-post">—</div>
+          </div>
+        </div>
+        <div class="delta-pill hidden" id="prof-delta"></div>
+        <div id="weak-areas-wrap" class="hidden">
+          <div class="weak-title">Focus Areas</div>
+          <div class="tag-list" id="prof-weak"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn-ghost" id="btn-settings" title="Settings">⚙ Settings</button>
+        <button class="btn-ghost danger" id="btn-reset" title="Start new session">↻ New</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="stage-title">Pick an Engineering Topic</h1>
+          <span class="phase-pill" id="phase-pill">Onboarding</span>
+        </div>
+        <div class="tab-switcher" role="tablist">
+          <button class="tab active" id="tab-chat" data-tab="chat">
+            💬 Coach Chat
+          </button>
+          <button class="tab" id="tab-video" data-tab="video">
+            🎬 Video Studio
+            <span class="tab-dot hidden" id="video-ready-dot"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Error / Setup Banner -->
+      <div class="alert-banner hidden" id="global-banner"></div>
+
+      <!-- TAB 1: Coach Chat -->
+      <section class="panel active" id="panel-chat">
+        <div class="chat-scroll" id="chat-messages">
+          <div class="welcome-card" id="welcome-card">
+            <div class="welcome-badge">Interactive Adaptive Trainer</div>
+            <h2>Probe your knowledge, build a custom plan &amp; learn with AI-generated videos.</h2>
+            <p>Choose a topic below or type any engineering skill. I'll probe your reasoning back-and-forth, diagnose weak spots, generate narrated video lessons, and verify mastery.</p>
+            <div class="topic-chips" id="topic-chips">
+              <button class="chip" data-topic="Kubernetes">Kubernetes</button>
+              <button class="chip" data-topic="BGP & Routing Protocols">BGP &amp; Routing</button>
+              <button class="chip" data-topic="Python Async & Concurrency">Python Async</button>
+              <button class="chip" data-topic="System Design & Scalability">System Design</button>
+              <button class="chip" data-topic="PostgreSQL Performance & Indexing">PostgreSQL</button>
+              <button class="chip" data-topic="Linux Networking & Troubleshooting">Linux Networking</button>
+              <button class="chip" data-topic="Docker & CI/CD Pipelines">Docker &amp; CI/CD</button>
+              <button class="chip" data-topic="DNS, DHCP & Network Automation">DNS &amp; Automation</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="quick-actions" id="quick-actions"></div>
+
+        <form class="composer" id="chat-form">
+          <textarea
+            id="chat-input"
+            rows="1"
+            placeholder="Answer the question or type a topic to begin... (Shift+Enter for new line)"
+            autocomplete="off"
+          ></textarea>
+          <button type="submit" class="btn-primary" id="btn-send">Send ↵</button>
+        </form>
+      </section>
+
+      <!-- TAB 2: Video Studio -->
+      <section class="panel" id="panel-video">
+        <div class="video-studio">
+          <div class="studio-toolbar">
+            <div class="module-tabs" id="module-tabs"></div>
+            <button class="btn-primary" id="btn-generate-video">
+              ✨ Generate AI Explainer Video
+            </button>
+          </div>
+
+          <div class="install-hint hidden" id="mp4-install-hint">
+            <span><strong>Interactive Player active.</strong> To also render downloadable HD <code>.mp4</code> videos locally:</span>
+            <code id="install-cmd">/opt/homebrew/bin/brew install ffmpeg &amp;&amp; /opt/homebrew/bin/python3 -m pip install pillow edge-tts</code>
+            <button class="btn-mini" id="btn-copy-install">Copy</button>
+          </div>
+
+          <!-- Progress Card -->
+          <div class="render-card hidden" id="render-card">
+            <div class="render-top">
+              <strong id="render-msg">Generating lesson script...</strong>
+              <span id="render-pct">12%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="render-bar" style="width: 12%"></div>
+            </div>
+            <div class="render-stages">
+              <span id="rs-scripting">1. Script</span>
+              <span id="rs-voicing">2. Voiceover</span>
+              <span id="rs-rendering">3. Slides</span>
+              <span id="rs-encoding">4. MP4 Encode</span>
+            </div>
+          </div>
+
+          <!-- Mode Toggle & Player -->
+          <div class="player-wrap">
+            <div class="player-controls-top hidden" id="player-mode-bar">
+              <div class="mode-pills">
+                <button class="pill-btn active" id="mode-mp4" data-mode="mp4">HD MP4 Video</button>
+                <button class="pill-btn" id="mode-interactive" data-mode="interactive">Interactive Slides</button>
+              </div>
+              <div class="player-meta">
+                <span id="video-meta-badge" class="meta-tag"></span>
+                <a class="btn-mini hidden" id="btn-download-mp4" download>⬇ Download MP4</a>
+              </div>
+            </div>
+
+            <!-- Empty State -->
+            <div class="player-empty" id="player-empty">
+              <div class="empty-icon">🎬</div>
+              <h3 id="empty-video-title">Your AI Explainer Video Studio</h3>
+              <p>Click <strong>Generate AI Explainer Video</strong> above. Ollama scripts a 5-scene visual lesson, TTS synthesizes narration, and the engine builds a crisp HD explainer video for your exact level.</p>
+            </div>
+
+            <!-- Native HD MP4 Player -->
+            <video id="mp4-player" class="mp4-video hidden" controls playsinline></video>
+
+            <!-- Interactive Animated Slide Player -->
+            <div id="interactive-player" class="slide-stage hidden">
+              <div class="slide-topbar">
+                <span class="slide-meta" id="sl-meta"></span>
+                <span class="slide-counter" id="sl-counter">Scene 1 / 5</span>
+              </div>
+              <div class="slide-badge" id="sl-badge">INTRO</div>
+              <h2 class="slide-title" id="sl-title">Lesson Title</h2>
+              <div class="slide-body" id="sl-body"></div>
+              <div class="slide-takeaway hidden" id="sl-takeaway"></div>
+              <div class="slide-caption" id="sl-caption"></div>
+              <div class="slide-nav">
+                <button class="btn-mini" id="sl-prev">◀ Prev</button>
+                <button class="btn-mini accent" id="sl-play">▶ Play with Voiceover</button>
+                <button class="btn-mini" id="sl-next">Next ▶</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inline Mini-Check Reply -->
+          <div class="minicheck-bar">
+            <input type="text" id="minicheck-input" placeholder="Done watching? Share your takeaway or answer the mini-check right here..." />
+            <button class="btn-primary" id="btn-minicheck-send">Submit &amp; Continue →</button>
+          </div>
+
+          <!-- Saved Video Library -->
+          <div class="library-section">
+            <div class="section-label">GENERATED VIDEO LIBRARY</div>
+            <div class="library-grid" id="video-library">
+              <div class="muted small">No generated videos yet.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Trainer Studio Settings</h3>
+        <button class="icon-btn" id="btn-close-settings">✕</button>
+      </div>
+      <div class="form-grid">
+        <label>
+          <span>n8n Chat Webhook URL</span>
+          <input type="text" id="set-chat-url" />
+        </label>
+        <label>
+          <span>n8n Video Script Webhook URL</span>
+          <input type="text" id="set-script-url" />
+        </label>
+        <label>
+          <span>Ollama API URL</span>
+          <input type="text" id="set-ollama-url" />
+        </label>
+        <label>
+          <span>Ollama Model (for video scripts)</span>
+          <select id="set-model">
+            <option value="qwen2.5:7b">qwen2.5:7b</option>
+          </select>
+        </label>
+        <label>
+          <span>Voiceover Engine</span>
+          <select id="set-tts">
+            <option value="auto">Auto (edge-tts neural → macOS say)</option>
+            <option value="edge-tts">edge-tts (Neural online)</option>
+            <option value="macos-say">macOS say (100% offline)</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-ghost" id="btn-test-health">Check Connections</button>
+        <button class="btn-primary" id="btn-save-settings">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

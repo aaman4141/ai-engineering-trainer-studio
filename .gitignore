@@ -1,0 +1,21 @@
+# Python virtual environment & caches
+video-engine/.venv/
+__pycache__/
+*.py[cod]
+
+# Generated videos & storyboards (runtime artifacts)
+trainer-app/videos/*.mp4
+trainer-app/videos/*.storyboard.json
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Node / OS / Editor
+node_modules/
+npm-debug.log*
+.DS_Store
+*.log
+.vscode/
+.idea/

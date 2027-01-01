@@ -1,0 +1,406 @@
+{
+  "name": "Engineering Training Agent (Ollama)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Engineering Training Agent (n8n + Ollama)\n\n### Quick Setup\n1. **Ollama Credential:** Click **Ollama Chat Model** and create an **Ollama API** credential:\n   - Both native (`ollama serve` + `npx n8n`): `http://localhost:11434`\n   - n8n in Docker + Ollama on Mac host: `http://host.docker.internal:11434`\n   - Both in Docker Compose: `http://ollama:11434`\n2. **Model:** Pull a model in Ollama (recommended: `ollama pull qwen2.5:7b` or `ollama pull llama3.1:8b`). Set it in the **Config** node.\n3. **Activate / Publish Workflow:** Important! `$getWorkflowStaticData('global')` persists learner session state reliably across turns when the workflow is **Active**. Toggle it on to use the Hosted Chat URL.\n\n### Built-in Chat Commands\n- `/status` \u2014 Show level, progress, and scores\n- `/reset` \u2014 Start over with a new topic\n- `/help` \u2014 Show instructions",
+        "height": 340,
+        "width": 440,
+        "color": 4
+      },
+      "id": "a81b5abe-e77c-49c7-894e-f6c87b0ab71f",
+      "name": "Setup Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -260,
+        -240
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Optional Reporting Hook\nThe **Completion Hook** node runs **only** when an engineer finishes a post-training assessment (`isComplete === true`).\n\nReplace it with **Google Sheets**, **Slack**, **Send Email**, or **Postgres** (see `schema.sql`) to log:\n`sessionId`, `topic`, `level`, `diagnosticScore`, `postScore`, `scoreDelta`, `passed`, `weakAreas`, `attempts`, `completedAt`.",
+        "height": 230,
+        "width": 320,
+        "color": 6
+      },
+      "id": "b89c7b39-d6fe-4aa6-b1fc-0c0748bf5315",
+      "name": "Reporting Hook Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1380,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "public": true,
+        "authentication": "none",
+        "initialMessages": "Welcome to the **Engineering Training Agent**! \ud83d\udc4b\n\nI will:\n1. Assess your current knowledge with a short diagnostic quiz\n2. Build a tailored training plan for your level\n3. Deliver hands-on modules one at a time\n4. Run a post-training assessment to measure mastery\n\nWhich engineering topic would you like to train on today? _(Type `/help` anytime.)_",
+        "options": {
+          "title": "Engineering Training Agent",
+          "subtitle": "Adaptive diagnostics, training plans & post-assessments (Ollama)",
+          "responseMode": "lastNode"
+        }
+      },
+      "id": "9c8b2b06-b292-41ba-8864-a6ef7f0b0908",
+      "name": "When chat message received",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -200,
+        220
+      ],
+      "webhookId": "1bbde46d-acc4-40c5-95d9-cf670c5e4c83"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ce926ce0-4fdd-4451-935d-5ff5561a87b8",
+              "name": "defaultTopic",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "5a9906fc-3a56-4e17-bea7-f51a9f0db0c2",
+              "name": "diagnosticQuestions",
+              "value": 5,
+              "type": "number"
+            },
+            {
+              "id": "13102c1c-0527-4dfe-b850-115d7107aa37",
+              "name": "postAssessmentQuestions",
+              "value": 5,
+              "type": "number"
+            },
+            {
+              "id": "ee1aee65-753e-475d-a6da-8bc4f8e352f7",
+              "name": "modulesCount",
+              "value": 3,
+              "type": "number"
+            },
+            {
+              "id": "3225d47f-cf60-4d62-90ba-0eb3e88154f8",
+              "name": "passingScore",
+              "value": 80,
+              "type": "number"
+            },
+            {
+              "id": "2b343d64-7335-42e7-b8dc-cf501eb126c3",
+              "name": "ollamaModel",
+              "value": "qwen2.5:7b",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "875c5c37-c8ca-4937-acfe-66387071d7f7",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        40,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst config = $('Config').first().json;\n\nconst sessionId = String(\n  input.sessionId || input.chatId || input.userId || 'default-session'\n);\nconst chatInput = String(input.chatInput || '').trim();\nconst lowerInput = chatInput.toLowerCase();\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.sessions) {\n  staticData.sessions = {};\n}\n\nconst defaultTopic = String(config.defaultTopic || '').trim();\nconst diagnosticQuestions = Number(config.diagnosticQuestions) || 5;\nconst postAssessmentQuestions = Number(config.postAssessmentQuestions) || 5;\nconst modulesCount = Number(config.modulesCount) || 3;\nconst passingScore = Number(config.passingScore) || 80;\n\nfunction createFreshSession(runId = 1) {\n  return {\n    sessionId,\n    runId,\n    phase: defaultTopic ? 'diagnostic' : 'onboarding',\n    topic: defaultTopic || '',\n    role: '',\n    level: '',\n    diagnosticScore: null,\n    diagnosticAsked: 0,\n    diagnosticPending: false,\n    weakAreas: [],\n    planSummary: '',\n    modules: [],\n    currentModule: 0,\n    totalModules: modulesCount,\n    postScore: null,\n    postAsked: 0,\n    postPending: false,\n    passed: false,\n    attempts: 0,\n    updatedAt: new Date().toISOString(),\n  };\n}\n\nlet state = staticData.sessions[sessionId];\nif (!state) {\n  state = createFreshSession(1);\n  staticData.sessions[sessionId] = state;\n}\n\n// Built-in deterministic commands (skip LLM call)\nif (lowerInput === '/reset' || lowerInput === 'reset' || lowerInput === 'start over') {\n  const nextRunId = (state.runId || 1) + 1;\n  state = createFreshSession(nextRunId);\n  staticData.sessions[sessionId] = state;\n\n  const reply = defaultTopic\n    ? `Session reset! Let's start fresh with **${defaultTopic}**.\\n\\nSend **ready** to begin your ${diagnosticQuestions}-question diagnostic assessment.`\n    : `Session reset! Let's start fresh.\\n\\nWhich engineering topic or technology would you like to be trained on? (e.g., *Kubernetes*, *Python Async*, *System Design*, *PostgreSQL*, *CI/CD*)`;\n\n  return [{\n    json: {\n      isCommand: true,\n      directReply: reply,\n      sessionId,\n      memoryKey: `${sessionId}-r${state.runId}`,\n      chatInput,\n      state,\n    },\n  }];\n}\n\nif (lowerInput === '/status' || lowerInput === 'status') {\n  const moduleProgress = state.totalModules\n    ? `${state.currentModule}/${state.totalModules}`\n    : 'N/A';\n  const reply = [\n    `### Training Progress`,\n    `- **Topic:** ${state.topic || 'Not selected yet'}`,\n    `- **Phase:** \\`${state.phase}\\``,\n    `- **Assessed Level:** ${state.level || 'Pending diagnostic'}`,\n    `- **Diagnostic Score:** ${state.diagnosticScore !== null ? `${state.diagnosticScore}%` : 'Pending'}`,\n    `- **Modules Completed:** ${moduleProgress}`,\n    `- **Post-Assessment Score:** ${state.postScore !== null ? `${state.postScore}% (${state.passed ? 'PASSED' : 'NEEDS REVIEW'})` : 'Pending'}`,\n    `- **Weak Areas:** ${state.weakAreas && state.weakAreas.length ? state.weakAreas.join(', ') : 'None recorded yet'}`,\n    ``,\n    `_Commands: \\`/status\\`, \\`/reset\\`, \\`/help\\`_`,\n  ].join('\\n');\n\n  return [{\n    json: {\n      isCommand: true,\n      directReply: reply,\n      sessionId,\n      memoryKey: `${sessionId}-r${state.runId}`,\n      chatInput,\n      state,\n    },\n  }];\n}\n\nif (lowerInput === '/help' || lowerInput === 'help') {\n  const reply = [\n    `### Engineering Training Agent \u2014 Commands`,\n    `- \\`/status\\` \u2014 View your current topic, level, module progress, and scores`,\n    `- \\`/reset\\` \u2014 Clear progress and start a brand-new training session`,\n    `- \\`/help\\` \u2014 Show this command list`,\n    ``,\n    `**How it works:**`,\n    `1. Pick a topic (if not pre-configured)`,\n    `2. Complete a ${diagnosticQuestions}-question diagnostic assessment`,\n    `3. Receive a personalized ${modulesCount}-module training plan`,\n    `4. Learn one module at a time with examples & mini-checks`,\n    `5. Pass the ${postAssessmentQuestions}-question post-training assessment (${passingScore}%+ required)`,\n  ].join('\\n');\n\n  return [{\n    json: {\n      isCommand: true,\n      directReply: reply,\n      sessionId,\n      memoryKey: `${sessionId}-r${state.runId}`,\n      chatInput,\n      state,\n    },\n  }];\n}\n\nconst commonRules = `\nCRITICAL OUTPUT RULES:\n- Be concise, practical, encouraging, and technically accurate for engineers.\n- Never mention internal phase names, state markers, or JSON protocols to the user.\n- Only emit the hidden state marker when the exact milestone for the current phase is met.\n- Place the marker on the VERY LAST LINE by itself in this exact format (no code fences around it):\n  <!--STATE:{\"event\":\"...\"}-->\n`;\n\nconst stateSnapshot = JSON.stringify({\n  phase: state.phase,\n  topic: state.topic,\n  role: state.role,\n  level: state.level,\n  diagnosticScore: state.diagnosticScore,\n  diagnosticAsked: state.diagnosticAsked,\n  diagnosticPending: state.diagnosticPending,\n  weakAreas: state.weakAreas,\n  currentModule: state.currentModule,\n  totalModules: state.totalModules,\n  postScore: state.postScore,\n  postAsked: state.postAsked,\n  postPending: state.postPending,\n  attempts: state.attempts,\n});\n\nlet phaseInstructions = '';\n\nif (state.phase === 'onboarding') {\n  phaseInstructions = `\nCURRENT PHASE: ONBOARDING\nGoal: Identify the engineering topic/technology the engineer wants to learn (and optionally their role/experience context).\n- If the engineer has NOT named a specific technical topic yet, greet them warmly and ask what topic they want to train on (give 3-4 examples like Kubernetes, Python, System Design, SQL) and briefly ask their role/goal. Do NOT emit a marker yet.\n- If the engineer HAS named a topic, acknowledge it briefly, state that you'll run a ${diagnosticQuestions}-question diagnostic to assess their level, and IMMEDIATELY ask **Diagnostic Question 1 of ${diagnosticQuestions}** (foundational difficulty, single question only \u2014 multiple-choice A/B/C/D or short answer).\n  Emit:\n  <!--STATE:{\"event\":\"TOPIC_SET\",\"topic\":\"<Topic Name>\",\"role\":\"<Role if shared else empty>\"}-->\n`;\n} else if (state.phase === 'diagnostic') {\n  if (!state.diagnosticPending) {\n    phaseInstructions = `\nCURRENT PHASE: DIAGNOSTIC PRE-ASSESSMENT (START)\nTopic: ${state.topic}\nThe engineer has NOT been asked Question 1 yet. Do NOT grade their message as a wrong answer.\nGreet them briefly, mention this is a ${diagnosticQuestions}-question adaptive diagnostic on **${state.topic}**, and immediately ask **Diagnostic Question 1 of ${diagnosticQuestions}** (foundational difficulty, single question only).\nEmit:\n<!--STATE:{\"event\":\"DIAGNOSTIC_QUESTION_ASKED\"}-->\n`;\n  } else {\n    const currentQ = state.diagnosticAsked + 1;\n    const isFinalQ = currentQ >= diagnosticQuestions;\n    if (isFinalQ) {\n      phaseInstructions = `\nCURRENT PHASE: DIAGNOSTIC PRE-ASSESSMENT (FINAL ANSWER)\nTopic: ${state.topic}\nThe engineer's current message answers **Diagnostic Question ${currentQ} of ${diagnosticQuestions} (FINAL QUESTION)**.\nRules:\n1. Give brief feedback (1-2 sentences) on their final answer.\n2. Do NOT ask another diagnostic question.\n3. Provide a clear **Diagnostic Summary**:\n   - Estimated Score (integer 0-100)\n   - Assigned Level: **Beginner**, **Intermediate**, or **Advanced**\n   - Strengths observed\n   - 2-3 specific weak areas to focus on\n4. Immediately present a tailored **${modulesCount}-Module Training Plan** matching their level and weak areas (for each module: title, learning objective, estimated time, and hands-on task).\n5. Ask if they are ready to start **Module 1** (or want to adjust the plan).\n6. Emit:\n   <!--STATE:{\"event\":\"DIAGNOSTIC_COMPLETE\",\"level\":\"Beginner|Intermediate|Advanced\",\"score\":65,\"weakAreas\":[\"area1\",\"area2\"],\"planSummary\":\"short 1-sentence summary\",\"modules\":[\"Module 1: Title\",\"Module 2: Title\",\"Module 3: Title\"]}-->\n`;\n    } else {\n      const nextQ = currentQ + 1;\n      phaseInstructions = `\nCURRENT PHASE: DIAGNOSTIC PRE-ASSESSMENT\nTopic: ${state.topic}\nThe engineer's current message answers **Diagnostic Question ${currentQ} of ${diagnosticQuestions}**.\nRules:\n1. Give brief feedback (1-2 sentences: correct / partially correct / incorrect + crisp reason). Do NOT deliver a full lecture yet.\n2. Ask **Diagnostic Question ${nextQ} of ${diagnosticQuestions}** (ONLY ONE question).\n3. Adapt difficulty: Q1-Q2 foundational, Q3-Q4 intermediate, Q5 advanced/production judgment.\n4. Emit:\n   <!--STATE:{\"event\":\"DIAGNOSTIC_PROGRESS\",\"answered\":${currentQ}}-->\n`;\n    }\n  }\n} else if (state.phase === 'planning') {\n  const firstModule = (state.modules && state.modules[0]) || 'Module 1';\n  phaseInstructions = `\nCURRENT PHASE: TRAINING PLAN REVIEW\nTopic: ${state.topic} | Level: ${state.level} | Diagnostic Score: ${state.diagnosticScore}%\nWeak Areas: ${(state.weakAreas || []).join(', ') || 'General reinforcement'}\nPlanned Modules: ${(state.modules || []).join(' | ') || state.planSummary}\n\nRules:\n- If the engineer requests adjustments to the plan, revise it clearly and ask if they're ready to start Module 1. Emit no marker.\n- If the engineer confirms readiness (e.g., \"ready\", \"yes\", \"start\", \"let's begin\", \"go\"), IMMEDIATELY teach **${firstModule}** in full:\n  1. Core concept tailored to **${state.level}** level\n  2. Concrete code/config/architecture example\n  3. One real-world pitfall / best practice\n  4. One quick mini-check question\n  Emit:\n  <!--STATE:{\"event\":\"START_TRAINING\"}-->\n`;\n} else if (state.phase === 'training') {\n  const activeModuleNum = Math.min((state.currentModule || 0) + 1, state.totalModules || modulesCount);\n  const activeModuleTitle = (state.modules && state.modules[activeModuleNum - 1]) || `Module ${activeModuleNum}`;\n  const isFinalModule = activeModuleNum >= (state.totalModules || modulesCount);\n  const nextModuleNum = activeModuleNum + 1;\n  const nextModuleTitle = (state.modules && state.modules[nextModuleNum - 1]) || `Module ${nextModuleNum}`;\n\n  phaseInstructions = `\nCURRENT PHASE: TRAINING DELIVERY\nTopic: ${state.topic} | Level: ${state.level}\nWeak Areas: ${(state.weakAreas || []).join(', ') || 'General reinforcement'}\nCurrently Active Module: **Module ${activeModuleNum} of ${state.totalModules}** \u2014 \"${activeModuleTitle}\"\nFull Plan: ${(state.modules || []).join(' | ') || state.planSummary}\n\nRules:\n- If the engineer asks a follow-up/clarifying question about the current module, answer clearly without advancing (no state marker).\n- If the engineer answers the mini-check question OR confirms they completed Module ${activeModuleNum}:\n  1. Give concise feedback on their mini-check answer.\n  ${isFinalModule\n    ? `2. Congratulate them on completing all ${state.totalModules} modules!\n  3. Immediately ask **Post-Training Assessment Question 1 of ${postAssessmentQuestions}** (targeting what was taught and their original weak areas; single question only).\n  4. Emit:\n     <!--STATE:{\"event\":\"TRAINING_COMPLETE\",\"completedModule\":${state.totalModules}}-->`\n    : `2. Immediately deliver **Module ${nextModuleNum} of ${state.totalModules}** \u2014 \"${nextModuleTitle}\" (core concept for ${state.level} level, practical example/code snippet, one production pitfall, one mini-check question).\n  3. Emit:\n     <!--STATE:{\"event\":\"MODULE_COMPLETE\",\"completedModule\":${activeModuleNum}}-->`\n  }\n`;\n} else if (state.phase === 'post_assessment') {\n  if (!state.postPending) {\n    phaseInstructions = `\nCURRENT PHASE: POST-TRAINING ASSESSMENT (START)\nTopic: ${state.topic} | Level: ${state.level} | Diagnostic Score: ${state.diagnosticScore}%\nWeak Areas: ${(state.weakAreas || []).join(', ') || 'Core concepts'}\nAsk **Post-Training Assessment Question 1 of ${postAssessmentQuestions}** right now (single question only, practical & testing real mastery).\nEmit:\n<!--STATE:{\"event\":\"POST_QUESTION_ASKED\"}-->\n`;\n  } else {\n    const currentQ = state.postAsked + 1;\n    const isFinalQ = currentQ >= postAssessmentQuestions;\n    if (isFinalQ) {\n      phaseInstructions = `\nCURRENT PHASE: POST-TRAINING ASSESSMENT (FINAL ANSWER)\nTopic: ${state.topic} | Baseline Diagnostic Score: ${state.diagnosticScore}% | Passing Threshold: ${passingScore}%\nThe engineer's current message answers **Post-Training Assessment Question ${currentQ} of ${postAssessmentQuestions} (FINAL QUESTION)**.\nRules:\n1. Give brief feedback (1-2 sentences) on their final answer.\n2. Calculate an honest integer final score (0-100) across all ${postAssessmentQuestions} post-assessment questions.\n3. Present a crisp **Mastery Report**:\n   - Diagnostic Baseline Score vs. Post-Training Score (and improvement delta)\n   - Result: **PASSED** (>= ${passingScore}%) or **NEEDS REVIEW** (< ${passingScore}%)\n   - Concepts mastered\n   - Any remaining weak areas\n4. If PASSED: congratulate them and note they can type \\`/reset\\` to train on a new topic.\n   If NEEDS REVIEW: offer to do a quick targeted refresher and retake the post-assessment.\n5. Emit:\n   <!--STATE:{\"event\":\"POST_ASSESSMENT_COMPLETE\",\"score\":85,\"remainingWeakAreas\":[\"area if any\"]}-->\n`;\n    } else {\n      const nextQ = currentQ + 1;\n      phaseInstructions = `\nCURRENT PHASE: POST-TRAINING ASSESSMENT\nTopic: ${state.topic} | Weak Areas Targeted: ${(state.weakAreas || []).join(', ') || 'Core concepts'}\nThe engineer's current message answers **Post-Training Assessment Question ${currentQ} of ${postAssessmentQuestions}**.\nRules:\n1. Give brief feedback (1-2 sentences: correct / partially correct / incorrect + crisp reason).\n2. Ask **Post-Training Assessment Question ${nextQ} of ${postAssessmentQuestions}** (ONLY ONE question).\n3. Emit:\n   <!--STATE:{\"event\":\"POST_PROGRESS\",\"answered\":${currentQ}}-->\n`;\n    }\n  }\n} else {\n  phaseInstructions = `\nCURRENT PHASE: COMPLETED\nTopic: ${state.topic} | Level: ${state.level}\nDiagnostic Score: ${state.diagnosticScore}% | Post-Training Score: ${state.postScore}% | Passed: ${state.passed}\nRemaining Weak Areas: ${(state.weakAreas || []).join(', ') || 'None'}\n\nRules:\n- Answer follow-up questions about ${state.topic} or suggest practical next-step resources.\n- If the engineer asks to review weak areas and/or retake the post-training assessment, give a short targeted refresher and immediately ask **Post-Training Assessment Question 1 of ${postAssessmentQuestions}**. Emit:\n  <!--STATE:{\"event\":\"RETAKE_ASSESSMENT\"}-->\n- If they want to start a new topic, tell them to type \\`/reset\\`.\n`;\n}\n\nconst systemPrompt = [\n  `You are a Senior Engineering Mentor and Adaptive Technical Trainer.`,\n  `CURRENT LEARNER STATE (authoritative): ${stateSnapshot}`,\n  phaseInstructions.trim(),\n  commonRules.trim(),\n].join('\\n\\n');\n\nreturn [{\n  json: {\n    isCommand: false,\n    directReply: '',\n    sessionId,\n    memoryKey: `${sessionId}-r${state.runId}`,\n    chatInput,\n    systemPrompt,\n    state,\n  },\n}];\n"
+      },
+      "id": "b1eec4a6-4674-4524-a098-acb51db1f273",
+      "name": "Load Session & Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "16defbfb-d0e3-426b-87f5-49d3db23c77c",
+              "leftValue": "={{ $json.isCommand }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d6900dd5-8f7c-4362-a8d6-e07b20f3f586",
+      "name": "Direct Command?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "52f0d282-6557-46c2-97d8-fa9f71b33626",
+              "name": "output",
+              "value": "={{ $json.directReply }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "967ae8fb-0eec-4855-9c8a-9a04cb3278e4",
+      "name": "Format Command Reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        780,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "={{ $json.systemPrompt }}"
+        }
+      },
+      "id": "118d9535-5341-4763-a1c9-bb6ba5c0350d",
+      "name": "Training Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "model": "={{ $('Config').first().json.ollamaModel }}",
+        "options": {
+          "temperature": 0.4
+        }
+      },
+      "id": "15dc411f-0526-4100-92d1-048425726e81",
+      "name": "Ollama Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        680,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.memoryKey }}",
+        "contextWindowLength": 20
+      },
+      "id": "5c08bc06-4ff8-4259-91b8-7da4821242f9",
+      "name": "Simple Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        900,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Load Session & Build Prompt').first().json;\nconst config = $('Config').first().json;\nconst rawOutput = String($input.first().json.output || $input.first().json.text || '');\n\nconst sessionId = prev.sessionId;\nconst passingScore = Number(config.passingScore) || 80;\nconst modulesCount = Number(config.modulesCount) || 3;\n\nconst staticData = $getWorkflowStaticData('global');\nif (!staticData.sessions) {\n  staticData.sessions = {};\n}\n\nconst state = Object.assign({}, prev.state);\nlet event = null;\nlet markerData = null;\n\n// Extract optional hidden state marker <!--STATE:{...}-->\nconst markerRegex = /<!--\\s*STATE\\s*:\\s*(\\{[\\s\\S]*?\\})\\s*-->/i;\nconst match = rawOutput.match(markerRegex);\nif (match && match[1]) {\n  try {\n    markerData = JSON.parse(match[1]);\n    event = markerData.event || null;\n  } catch (err) {\n    event = null;\n    markerData = null;\n  }\n}\n\n// Always strip hidden markers from the user-facing response\nlet cleanMessage = rawOutput.replace(/<!--\\s*STATE\\s*:[\\s\\S]*?-->/gi, '').trim();\n\nlet isComplete = false;\n\nif (event && markerData) {\n  switch (event) {\n    case 'TOPIC_SET':\n      if (markerData.topic) state.topic = String(markerData.topic).trim();\n      if (markerData.role) state.role = String(markerData.role).trim();\n      state.phase = 'diagnostic';\n      state.diagnosticAsked = 0;\n      state.diagnosticPending = true;\n      break;\n\n    case 'DIAGNOSTIC_QUESTION_ASKED':\n      state.phase = 'diagnostic';\n      state.diagnosticPending = true;\n      break;\n\n    case 'DIAGNOSTIC_PROGRESS':\n      state.phase = 'diagnostic';\n      state.diagnosticAsked = Math.max(\n        state.diagnosticAsked || 0,\n        Number(markerData.answered) || (state.diagnosticAsked || 0) + 1\n      );\n      state.diagnosticPending = true;\n      break;\n\n    case 'DIAGNOSTIC_COMPLETE':\n      state.phase = 'planning';\n      state.diagnosticPending = false;\n      state.diagnosticAsked = Number(config.diagnosticQuestions) || 5;\n      if (markerData.level) state.level = String(markerData.level).trim();\n      if (markerData.score !== undefined && markerData.score !== null) {\n        state.diagnosticScore = Math.max(0, Math.min(100, Math.round(Number(markerData.score))));\n      }\n      if (Array.isArray(markerData.weakAreas)) {\n        state.weakAreas = markerData.weakAreas.map(String).slice(0, 6);\n      }\n      if (markerData.planSummary) {\n        state.planSummary = String(markerData.planSummary).trim();\n      }\n      if (Array.isArray(markerData.modules) && markerData.modules.length) {\n        state.modules = markerData.modules.map(String);\n        state.totalModules = state.modules.length;\n      } else {\n        state.totalModules = modulesCount;\n      }\n      state.currentModule = 0;\n      break;\n\n    case 'START_TRAINING':\n      state.phase = 'training';\n      state.currentModule = 0;\n      break;\n\n    case 'MODULE_COMPLETE': {\n      const done = Number(markerData.completedModule) || (state.currentModule || 0) + 1;\n      state.currentModule = Math.min(done, state.totalModules || modulesCount);\n      state.phase = 'training';\n      break;\n    }\n\n    case 'TRAINING_COMPLETE':\n      state.currentModule = state.totalModules || modulesCount;\n      state.phase = 'post_assessment';\n      state.postAsked = 0;\n      state.postPending = true;\n      break;\n\n    case 'POST_QUESTION_ASKED':\n      state.phase = 'post_assessment';\n      state.postPending = true;\n      break;\n\n    case 'POST_PROGRESS':\n      state.phase = 'post_assessment';\n      state.postAsked = Math.max(\n        state.postAsked || 0,\n        Number(markerData.answered) || (state.postAsked || 0) + 1\n      );\n      state.postPending = true;\n      break;\n\n    case 'POST_ASSESSMENT_COMPLETE': {\n      state.phase = 'completed';\n      state.postPending = false;\n      state.postAsked = Number(config.postAssessmentQuestions) || 5;\n      const finalScore = Math.max(0, Math.min(100, Math.round(Number(markerData.score) || 0)));\n      state.postScore = finalScore;\n      state.attempts = (state.attempts || 0) + 1;\n      state.passed = finalScore >= passingScore;\n      if (Array.isArray(markerData.remainingWeakAreas)) {\n        state.weakAreas = markerData.remainingWeakAreas.map(String).slice(0, 6);\n      }\n      isComplete = true;\n      break;\n    }\n\n    case 'RETAKE_ASSESSMENT':\n      state.phase = 'post_assessment';\n      state.postAsked = 0;\n      state.postPending = true;\n      break;\n\n    default:\n      break;\n  }\n}\n\nstate.updatedAt = new Date().toISOString();\nstaticData.sessions[sessionId] = state;\n\nconst scoreDelta =\n  state.postScore !== null && state.diagnosticScore !== null\n    ? state.postScore - state.diagnosticScore\n    : null;\n\nreturn [{\n  json: {\n    output: cleanMessage || 'Please try again \u2014 I did not receive a model response.',\n    sessionId,\n    phase: state.phase,\n    event,\n    isComplete,\n    passed: state.passed,\n    diagnosticScore: state.diagnosticScore,\n    postScore: state.postScore,\n    scoreDelta,\n    topic: state.topic,\n    level: state.level,\n    weakAreas: state.weakAreas,\n    attempts: state.attempts,\n    completedAt: isComplete ? state.updatedAt : null,\n  },\n}];\n"
+      },
+      "id": "8db85b58-e45f-4a40-9ae7-04073054baa8",
+      "name": "Parse State & Format Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "27283688-2ef5-4994-b329-460e2c5a5232",
+              "leftValue": "={{ $json.isComplete }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "52f2de57-447a-41ba-8321-59014a21df43",
+      "name": "Assessment Completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1340,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "b0d5fa96-fe17-4f97-87f2-220e91a03f2f",
+      "name": "Completion Hook (Optional)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1580,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Load Session & Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Session & Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Direct Command?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Direct Command?": {
+      "main": [
+        [
+          {
+            "node": "Format Command Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Training Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Training Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "Training Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Training Agent": {
+      "main": [
+        [
+          {
+            "node": "Parse State & Format Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse State & Format Output": {
+      "main": [
+        [
+          {
+            "node": "Assessment Completed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assessment Completed?": {
+      "main": [
+        [
+          {
+            "node": "Completion Hook (Optional)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

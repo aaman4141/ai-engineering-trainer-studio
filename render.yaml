@@ -1,0 +1,20 @@
+# One-click free deployment Blueprint for Render.com
+# Set LLM_API_KEY in the Render dashboard (Groq, OpenRouter, or Gemini free tier).
+services:
+  - type: web
+    name: ai-engineering-trainer-studio
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: LLM_MODE
+        value: cloud
+      - key: LLM_API_BASE
+        value: https://api.groq.com/openai/v1
+      - key: LLM_MODEL
+        value: llama-3.3-70b-versatile
+      - key: LLM_API_KEY
+        sync: false
