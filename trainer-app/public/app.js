@@ -24,6 +24,7 @@
   let slideIdx = 0;
   let isPlayingSlides = false;
   let mp4Ready = false;
+  let assignedCtx = null; // { assignmentId, learnerId, syllabus, dailyTargets, tests, streakDays }
 
   const $ = (id) => document.getElementById(id);
 
@@ -190,8 +191,116 @@
       weakEl.innerHTML = '';
     }
 
+    renderDailyTargets();
+    renderTestsList();
     renderQuickActions();
     renderModuleTabs();
+  }
+
+  function renderDailyTargets() {
+    const panel = $('daily-targets-panel');
+    const list = $('daily-targets-list');
+    const targets = assignedCtx?.dailyTargets || [];
+    if (!targets.length) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    const doneCount = targets.filter((t) => t.completed).length;
+    $('streak-pill').textContent = `${doneCount}/${targets.length} done`;
+    list.innerHTML = '';
+    targets.forEach((t) => {
+      const label = document.createElement('label');
+      label.className = 'target-item' + (t.completed ? ' done' : '');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(t.completed);
+      cb.onchange = () => toggleTarget(t.day, cb.checked);
+      const span = document.createElement('span');
+      span.innerHTML = `<strong>Day ${t.day}:</strong> ${escapeHtml(t.goal || t.title)}`;
+      label.appendChild(cb);
+      label.appendChild(span);
+      list.appendChild(label);
+    });
+  }
+
+  function renderTestsList() {
+    const panel = $('tests-panel');
+    const list = $('tests-list');
+    const tests = assignedCtx?.tests || [];
+    if (!tests.length) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+    list.innerHTML = tests
+      .slice(-5)
+      .reverse()
+      .map((t) => {
+        const label = t.type.replace(/_/g, ' ');
+        return `<div class="test-row"><span>${escapeHtml(label)}</span><span class="test-score ${t.passed ? 'pass' : 'fail'}">${t.score}%</span></div>`;
+      })
+      .join('');
+  }
+
+  async function toggleTarget(day, completed) {
+    if (!assignedCtx) return;
+    const res = await fetchJsonSafe('/api/learner/daily-target/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assignmentId: assignedCtx.assignmentId,
+        learnerId: assignedCtx.learnerId,
+        day,
+        completed,
+      }),
+    });
+    if (res.ok && res.data?.progress) {
+      assignedCtx.dailyTargets = res.data.progress.dailyTargets;
+      assignedCtx.streakDays = res.data.progress.streakDays;
+      renderDailyTargets();
+    }
+  }
+
+  async function loadAssignmentContext(assignmentId, learnerId) {
+    const res = await fetchJsonSafe(
+      `/api/learner/context?assign=${encodeURIComponent(assignmentId)}&learner=${encodeURIComponent(learnerId)}`
+    );
+    if (!res.ok) {
+      showBanner(res.data?.error || 'Could not load assigned syllabus.');
+      return;
+    }
+    const { assignment, syllabus, learner, progress } = res.data;
+    assignedCtx = {
+      assignmentId: assignment.id,
+      learnerId,
+      syllabus,
+      learner,
+      dailyTargets: progress.dailyTargets || [],
+      tests: progress.tests || [],
+      streakDays: progress.streakDays || 0,
+    };
+    appState.sessionId = progress.sessionId || `asg_${assignment.id}_${learnerId}`;
+    appState.learner = {
+      ...appState.learner,
+      phase: progress.phase || 'diagnostic',
+      topic: syllabus.topic || syllabus.title,
+      level: progress.level || '',
+      diagnosticScore: progress.diagnosticScore ?? null,
+      diagnosticAsked: progress.diagnosticAsked || 0,
+      modules: (syllabus.modules || []).map((m) => m.title),
+      currentModule: progress.currentModule || 0,
+      totalModules: (syllabus.modules || []).length || 3,
+      weakAreas: progress.weakAreas || [],
+      postScore: progress.postScore ?? null,
+      passed: Boolean(progress.passed),
+      scoreDelta: progress.scoreDelta ?? null,
+    };
+    saveState();
+    renderSidebar();
+    if (appState.messages.length === 0) {
+      sendMessage(`Hi! I'm assigned to the syllabus "${syllabus.title}". Please start my diagnostic assessment.`);
+    }
   }
 
   function renderQuickActions() {
@@ -212,8 +321,11 @@
         },
         video: true,
       });
+      chips.push({ label: '📝 Take Quick Test', send: 'Give me a quick 3-question test on the current module and weak areas.' });
       chips.push({ label: 'Explain with a simpler analogy', send: 'Can you explain this module with a simpler real-world analogy?' });
       chips.push({ label: 'Ready for next step →', send: 'I understand this module and I am ready to continue.' });
+    } else if (l.phase === 'diagnostic') {
+      chips.push({ label: '📝 Take Quick Test', send: 'Give me a quick 3-question check on this topic.' });
     } else if (l.phase === 'completed') {
       chips.push({ label: 'Retake Assessment', send: 'I want to review my weak areas and retake the post-training assessment.' });
       chips.push({ label: 'Start New Topic', action: () => resetSession() });
@@ -304,6 +416,8 @@
       sessionId: appState.sessionId,
       chatInput: clean,
       n8nChatUrl: appState.settings.n8nChatUrl,
+      assignmentId: assignedCtx?.assignmentId || null,
+      learnerId: assignedCtx?.learnerId || null,
       stateSnapshot,
       history: priorHistory,
     });
@@ -364,6 +478,12 @@
       if (data.phase === 'training' && prevPhase !== 'training') {
         $('video-ready-dot').classList.remove('hidden');
         activeModuleIdx = Math.max(0, (appState.learner.activeModule || 1) - 1);
+      }
+
+      if (assignedCtx) {
+        if (Array.isArray(data.dailyTargets)) assignedCtx.dailyTargets = data.dailyTargets;
+        if (Array.isArray(data.tests)) assignedCtx.tests = data.tests;
+        if (data.streakDays != null) assignedCtx.streakDays = data.streakDays;
       }
 
       saveState();
@@ -757,8 +877,27 @@
     checkHealth();
   };
 
+  $('btn-lookup-email').onclick = async () => {
+    const email = $('assigned-email-input').value.trim();
+    if (!email) return;
+    const res = await fetchJsonSafe(`/api/learner/assignments?email=${encodeURIComponent(email)}`);
+    if (!res.ok || !res.data?.items?.length) {
+      showBanner('No assigned syllabus found for that email. Ask your admin to assign one in /admin.');
+      return;
+    }
+    const first = res.data.items[0];
+    appState.messages = [];
+    await loadAssignmentContext(first.assignment.id, res.data.learner.id);
+  };
+
   // Initial render
   renderMessages();
   renderSidebar();
   checkHealth();
+
+  // Auto-load assignment if opened via Admin invite link (?assign=...&learner=...)
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('assign') && params.get('learner')) {
+    loadAssignmentContext(params.get('assign'), params.get('learner'));
+  }
 })();

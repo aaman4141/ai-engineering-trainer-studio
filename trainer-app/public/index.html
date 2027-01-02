@@ -75,10 +75,24 @@
         </div>
       </div>
 
+      <div id="daily-targets-panel" class="targets-card hidden">
+        <div class="targets-head">
+          <span class="section-label">DAILY TARGETS</span>
+          <span class="streak-pill" id="streak-pill">0 done</span>
+        </div>
+        <div id="daily-targets-list" class="targets-list"></div>
+      </div>
+
+      <div id="tests-panel" class="targets-card hidden">
+        <div class="section-label">TEST HISTORY</div>
+        <div id="tests-list" class="tests-list"></div>
+      </div>
+
       <div class="sidebar-footer">
         <button class="btn-ghost" id="btn-settings" title="Settings">⚙ Settings</button>
         <button class="btn-ghost danger" id="btn-reset" title="Start new session">↻ New</button>
       </div>
+      <a href="/admin" class="admin-link">🛠 Open Admin Console →</a>
     </aside>
 
     <!-- Main Workspace -->
@@ -109,6 +123,10 @@
             <div class="welcome-badge">Interactive Adaptive Trainer</div>
             <h2>Probe your knowledge, build a custom plan &amp; learn with AI-generated videos.</h2>
             <p>Choose a topic below or type any engineering skill. I'll probe your reasoning back-and-forth, diagnose weak spots, generate narrated video lessons, and verify mastery.</p>
+            <div class="lookup-row">
+              <input type="email" id="assigned-email-input" placeholder="Have an assigned syllabus? Enter your work email..." />
+              <button type="button" class="btn-mini accent" id="btn-lookup-email">Load My Plan</button>
+            </div>
             <div class="topic-chips" id="topic-chips">
               <button class="chip" data-topic="Kubernetes">Kubernetes</button>
               <button class="chip" data-topic="BGP & Routing Protocols">BGP &amp; Routing</button>

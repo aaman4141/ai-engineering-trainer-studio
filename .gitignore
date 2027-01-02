@@ -6,6 +6,7 @@ __pycache__/
 # Generated videos & storyboards (runtime artifacts)
 trainer-app/videos/*.mp4
 trainer-app/videos/*.storyboard.json
+trainer-app/data/
 
 # Environment & secrets
 .env

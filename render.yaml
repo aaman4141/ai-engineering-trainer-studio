@@ -18,3 +18,5 @@ services:
         value: openai/gpt-oss-120b
       - key: LLM_API_KEY
         sync: false
+      - key: ADMIN_PASSCODE
+        sync: false

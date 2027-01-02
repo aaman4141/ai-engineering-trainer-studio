@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Console — AI Engineering Trainer Studio</title>
+  <link rel="stylesheet" href="/admin.css" />
+</head>
+<body>
+  <div class="admin-shell">
+    <!-- Top Header -->
+    <header class="admin-topbar">
+      <div class="brand">
+        <div class="brand-logo">🛠</div>
+        <div>
+          <div class="brand-title">Trainer Admin Console</div>
+          <div class="brand-sub">Syllabi • Groups • Assignments • Frequent Tests • Daily Targets</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button class="btn-ghost" id="btn-refresh">↻ Refresh</button>
+        <a href="/" class="btn-secondary">← Learner Studio</a>
+      </div>
+    </header>
+
+    <div class="banner warn hidden" id="auth-tip">
+      Running unlocked for local/demo convenience. Set <code>ADMIN_PASSCODE</code> in Render / <code>.env</code> to protect this Admin Console in production.
+    </div>
+    <div class="banner err hidden" id="admin-error"></div>
+    <div class="banner ok hidden" id="admin-toast"></div>
+
+    <!-- Navigation Tabs -->
+    <nav class="admin-tabs">
+      <button class="atab active" data-tab="overview">📊 Overview</button>
+      <button class="atab" data-tab="syllabi">📚 Syllabi</button>
+      <button class="atab" data-tab="groups">👥 Groups &amp; Learners</button>
+      <button class="atab" data-tab="assign">🎯 Assign Training</button>
+      <button class="atab" data-tab="tests">✅ Tests &amp; Daily Targets</button>
+    </nav>
+
+    <main class="admin-content">
+      <!-- 1. OVERVIEW -->
+      <section class="apane active" id="pane-overview">
+        <div class="kpi-grid" id="kpi-grid"></div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Learner Progress Matrix</h3>
+            <div class="head-actions">
+              <button class="btn-mini" id="btn-export-csv">⬇ Export CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Learner</th>
+                  <th>Syllabus</th>
+                  <th>Phase</th>
+                  <th>Level</th>
+                  <th>Diagnostic</th>
+                  <th>Modules</th>
+                  <th>Post-Score</th>
+                  <th>Daily Targets</th>
+                  <th>Tests</th>
+                  <th>Invite</th>
+                </tr>
+              </thead>
+              <tbody id="progress-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. SYLLABI -->
+      <section class="apane" id="pane-syllabi">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Propose a Training Syllabus</h3>
+              <button class="btn-mini accent" id="btn-ai-draft">✨ Draft with AI</button>
+            </div>
+            <div class="form-grid">
+              <div class="row-2">
+                <label>Topic / Title *<input id="syl-topic" placeholder="e.g., BGP & MPLS Troubleshooting" /></label>
+                <label>Target Level
+                  <select id="syl-level">
+                    <option>All Levels</option>
+                    <option>Beginner</option>
+                    <option selected>Intermediate</option>
+                    <option>Advanced</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row-3">
+                <label>Duration (Days)<input id="syl-days" type="number" min="1" max="30" value="3" /></label>
+                <label>Passing Score (%)<input id="syl-pass" type="number" min="1" max="100" value="80" /></label>
+                <label>Test Frequency
+                  <select id="syl-freq">
+                    <option value="daily">Daily mini-test</option>
+                    <option value="per_module">After every module</option>
+                    <option value="every_2_days">Every 2 days</option>
+                  </select>
+                </label>
+              </div>
+              <label>Description / Training Goal<textarea id="syl-desc" rows="2" placeholder="What should engineers be able to do after finishing?"></textarea></label>
+            </div>
+            <div class="modules-head">
+              <strong>Modules &amp; Daily Targets</strong>
+              <button class="btn-mini" id="btn-add-module">+ Add Module</button>
+            </div>
+            <div id="module-editor" class="module-editor"></div>
+            <div class="card-actions">
+              <button class="btn-primary" id="btn-save-syllabus">Save Syllabus</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Saved Syllabi</h3></div>
+            <div id="syllabi-list" class="item-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. GROUPS & LEARNERS -->
+      <section class="apane" id="pane-groups">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head"><h3>Create Group / Cohort</h3></div>
+            <div class="form-grid">
+              <label>Group Name *<input id="grp-name" placeholder="e.g., NOC Tier-1 Cohort" /></label>
+              <label>Description<input id="grp-desc" placeholder="Optional team or batch note" /></label>
+              <label>Member Emails (comma or newline separated)<textarea id="grp-emails" rows="3" placeholder="alice@company.com, bob@company.com"></textarea></label>
+              <button class="btn-primary" id="btn-create-group">Create Group</button>
+            </div>
+            <hr class="sep" />
+            <h4>Existing Groups</h4>
+            <div id="groups-list" class="item-stack"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Add Individual Learner</h3></div>
+            <div class="form-grid">
+              <div class="row-2">
+                <label>Full Name<input id="lrn-name" placeholder="Aarav Shah" /></label>
+                <label>Role<input id="lrn-role" placeholder="Network Engineer" /></label>
+              </div>
+              <label>Work Email *<input id="lrn-email" type="email" placeholder="aarav@company.com" /></label>
+              <button class="btn-primary" id="btn-add-learner">Add / Update Learner</button>
+            </div>
+            <hr class="sep" />
+            <h4>Registered Learners</h4>
+            <div id="learners-list" class="item-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. ASSIGN TRAINING -->
+      <section class="apane" id="pane-assign">
+        <div class="split-2">
+          <div class="card">
+            <div class="card-head"><h3>Assign Syllabus</h3></div>
+            <div class="form-grid">
+              <label>Syllabus *<select id="asg-syllabus"></select></label>
+              <div class="row-2">
+                <label>Assign To
+                  <select id="asg-type">
+                    <option value="group">Group / Cohort</option>
+                    <option value="individual">Individual Learner</option>
+                  </select>
+                </label>
+                <label id="wrap-asg-group">Group<select id="asg-group"></select></label>
+                <label id="wrap-asg-learner" class="hidden">Learner<select id="asg-learner"></select></label>
+              </div>
+              <div class="row-3">
+                <label>Start Date<input id="asg-start" type="date" /></label>
+                <label>Daily Target (min)<input id="asg-minutes" type="number" min="10" max="240" value="30" /></label>
+                <label>Passing Score (%)<input id="asg-pass" type="number" min="1" max="100" value="80" /></label>
+              </div>
+              <label>Frequent Test Schedule
+                <select id="asg-freq">
+                  <option value="daily">Daily mini-test</option>
+                  <option value="per_module">After every module</option>
+                  <option value="every_2_days">Every 2 days</option>
+                </select>
+              </label>
+              <button class="btn-primary" id="btn-create-assignment">Assign &amp; Generate Daily Targets</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Active Assignments</h3></div>
+            <div id="assignments-list" class="item-stack"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. TESTS & DAILY TARGETS -->
+      <section class="apane" id="pane-tests">
+        <div class="card">
+          <div class="card-head"><h3>Recent Tests &amp; Assessments</h3></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Learner</th>
+                  <th>Syllabus</th>
+                  <th>Type</th>
+                  <th>Score</th>
+                  <th>Result</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody id="tests-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Daily Targets Tracker</h3></div>
+          <div id="targets-matrix" class="item-stack"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Optional Admin Passcode Modal -->
+  <div class="modal-backdrop hidden" id="auth-modal">
+    <div class="modal-card">
+      <h3>Admin Passcode Required</h3>
+      <p class="muted">Enter your <code>ADMIN_PASSCODE</code> environment variable to unlock the Admin Console.</p>
+      <input type="password" id="auth-passcode-input" placeholder="Enter passcode..." />
+      <button class="btn-primary" id="btn-auth-submit">Unlock Console</button>
+    </div>
+  </div>
+
+  <script src="/admin.js"></script>
+</body>
+</html>

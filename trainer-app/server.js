@@ -15,6 +15,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
+const store = require('./store');
+
+const ADMIN_PASSCODE = process.env.ADMIN_PASSCODE || '';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -250,7 +253,7 @@ function getOrCreateCloudSession(sessionId, cfg = {}, hydrate = null, history = 
   return cloudSessions.get(sessionId);
 }
 
-function buildCloudSystemPrompt(state, passingScore = 80) {
+function buildCloudSystemPrompt(state, passingScore = 80, assignedContext = null) {
   const snap = JSON.stringify({
     phase: state.phase,
     topic: state.topic,
@@ -263,6 +266,28 @@ function buildCloudSystemPrompt(state, passingScore = 80) {
     postScore: state.postScore,
     postAsked: state.postAsked,
   });
+
+  let syllabusBlock = '';
+  if (assignedContext && assignedContext.syllabus) {
+    const { syllabus, assignment, progress } = assignedContext;
+    const modList = (syllabus.modules || [])
+      .map((m) => `Day ${m.dayTarget}: ${m.title} — ${m.objective}`)
+      .join('\n  ');
+    const nextTarget = (progress?.dailyTargets || []).find((t) => !t.completed);
+    syllabusBlock = `
+ASSIGNED SYLLABUS (FOLLOW THIS CURRICULUM STRICTLY):
+- Title: ${syllabus.title}
+- Target Level: ${syllabus.targetLevel} | Duration: ${syllabus.totalDays} day(s) | Passing Score: ${assignment.passingScore || syllabus.passingScore}%
+- Frequent Test Cadence: ${assignment.testFrequency || 'daily'} | Daily Goal: ${assignment.dailyMinutes || 30} min/day
+- Modules:
+  ${modList}
+${nextTarget ? `- Learner's Current Daily Target: Day ${nextTarget.day} (${nextTarget.date}) — ${nextTarget.goal}` : '- All daily targets completed!'}
+FREQUENT TEST RULE:
+- Whenever the learner asks for a "quick test", "daily test", or "module quiz" (regardless of phase), run a concise 3-question test on the current module/weak areas (or grade their answers if they just replied to one).
+- Once graded, report their score (0-100) and append:
+  <!--STATE:{"event":"QUIZ_COMPLETE","quizType":"daily_check","score":80,"summary":"brief takeaway"}-->
+`;
+  }
 
   let instr = '';
   if (state.phase === 'onboarding') {
@@ -306,6 +331,7 @@ If they confirm readiness, deliver Module 1 in full (concept, code/config exampl
 
   return `You are a Senior Engineering Trainer & Interactive Mentor.
 CURRENT LEARNER STATE: ${snap}
+${syllabusBlock}
 ${instr}
 RULES: Clean Markdown, fenced code blocks with language tags, concise & encouraging. Never mention internal phase names or markers. Put any marker on the very last line by itself.`;
 }
@@ -375,10 +401,18 @@ function applyStateMarker(state, rawOutput, passingScore = 80) {
         state.phase = 'post_assessment';
         state.postAsked = 0;
         break;
+      case 'QUIZ_COMPLETE':
+        // Keeps current phase; score recorded via store.syncProgressFromChat
+        break;
       default:
         break;
     }
   }
+
+  const quizScore =
+    event === 'QUIZ_COMPLETE' && data?.score != null
+      ? Math.max(0, Math.min(100, Math.round(Number(data.score))))
+      : null;
 
   const scoreDelta =
     state.postScore !== null && state.diagnosticScore !== null ? state.postScore - state.diagnosticScore : null;
@@ -403,13 +437,16 @@ function applyStateMarker(state, rawOutput, passingScore = 80) {
     postTotal: state.postTotal,
     passed: state.passed,
     scoreDelta,
+    quizScore,
+    quizType: data?.quizType || 'daily_check',
+    quizSummary: data?.summary || '',
     isComplete,
     attempts: state.attempts,
     completedAt: isComplete ? new Date().toISOString() : null,
   };
 }
 
-async function handleCloudChat(sessionId, chatInput, cfg, hydrate = null, history = null) {
+async function handleCloudChat(sessionId, chatInput, cfg, hydrate = null, history = null, assignedContext = null) {
   const lower = chatInput.trim().toLowerCase();
   if (lower === '/reset' || lower === 'reset' || lower === 'start over') {
     cloudSessions.delete(sessionId);
@@ -417,16 +454,23 @@ async function handleCloudChat(sessionId, chatInput, cfg, hydrate = null, histor
     return applyStateMarker(fresh, 'Session reset! Which engineering topic would you like to master today?');
   }
   const state = getOrCreateCloudSession(sessionId, cfg, hydrate, history);
+  if (assignedContext?.syllabus && !state.topic) {
+    state.topic = assignedContext.syllabus.topic || assignedContext.syllabus.title;
+    state.modules = (assignedContext.syllabus.modules || []).map((m) => m.title);
+    state.totalModules = state.modules.length || state.totalModules;
+    if (state.phase === 'onboarding') state.phase = 'diagnostic';
+  }
   if (lower === '/status') {
     return applyStateMarker(
       state,
       `### Training Progress\n- **Topic:** ${state.topic || 'Not selected'}\n- **Level:** ${state.level || 'Pending'}\n- **Diagnostic:** ${state.diagnosticScore ?? 'Pending'}\n- **Modules:** ${state.currentModule}/${state.totalModules}\n- **Post-Score:** ${state.postScore ?? 'Pending'}`
     );
   }
-  const sys = buildCloudSystemPrompt(state, Number(cfg?.passingScore) || 80);
+  const passThreshold = Number(assignedContext?.assignment?.passingScore || cfg?.passingScore) || 80;
+  const sys = buildCloudSystemPrompt(state, passThreshold, assignedContext);
   const messages = [{ role: 'system', content: sys }, ...state.history.slice(-16), { role: 'user', content: chatInput }];
   const rawReply = await callCloudLlm(messages, { temperature: 0.4 });
-  const result = applyStateMarker(state, rawReply, Number(cfg?.passingScore) || 80);
+  const result = applyStateMarker(state, rawReply, passThreshold);
   state.history.push({ role: 'user', content: chatInput }, { role: 'assistant', content: result.output });
   return result;
 }
@@ -646,6 +690,22 @@ async function handleChat(req, res) {
   const webhookUrl = body.n8nChatUrl || DEFAULT_N8N_CHAT_URL;
   const sessionId = body.sessionId || 'trainer-default';
   const chatInput = body.chatInput || '';
+  const assignmentId = body.assignmentId || null;
+  const learnerId = body.learnerId || null;
+  const assignedContext =
+    assignmentId && learnerId ? store.getLearnerContext(assignmentId, learnerId) : null;
+
+  function finalize(result) {
+    if (assignmentId && learnerId) {
+      const updated = store.syncProgressFromChat(assignmentId, learnerId, result);
+      if (updated) {
+        result.dailyTargets = updated.dailyTargets;
+        result.tests = updated.tests;
+        result.streakDays = updated.streakDays;
+      }
+    }
+    return sendJson(res, 200, result);
+  }
 
   // Forced cloud mode
   if (LLM_MODE === 'cloud' && LLM_API_KEY) {
@@ -655,9 +715,10 @@ async function handleChat(req, res) {
         chatInput,
         body.config || {},
         body.stateSnapshot || null,
-        body.history || null
+        body.history || null,
+        assignedContext
       );
-      return sendJson(res, 200, result);
+      return finalize(result);
     } catch (err) {
       return sendJson(res, 502, { error: err.message });
     }
@@ -670,7 +731,12 @@ async function handleChat(req, res) {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, chatInput, config: body.config || {} }),
+        body: JSON.stringify({
+          sessionId,
+          chatInput,
+          config: body.config || {},
+          assignedSyllabus: assignedContext?.syllabus || null,
+        }),
       },
       180000
     );
@@ -682,9 +748,10 @@ async function handleChat(req, res) {
           chatInput,
           body.config || {},
           body.stateSnapshot || null,
-          body.history || null
+          body.history || null,
+          assignedContext
         );
-        return sendJson(res, 200, result);
+        return finalize(result);
       }
       return sendJson(res, upstream.status === 404 ? 503 : 502, {
         error:
@@ -696,7 +763,7 @@ async function handleChat(req, res) {
     }
     let data = JSON.parse(text);
     if (Array.isArray(data)) data = data[0] || {};
-    return sendJson(res, 200, data);
+    return finalize(data);
   } catch (err) {
     if (LLM_MODE === 'auto' && LLM_API_KEY) {
       try {
@@ -705,9 +772,10 @@ async function handleChat(req, res) {
           chatInput,
           body.config || {},
           body.stateSnapshot || null,
-          body.history || null
+          body.history || null,
+          assignedContext
         );
-        return sendJson(res, 200, result);
+        return finalize(result);
       } catch (cloudErr) {
         return sendJson(res, 502, { error: cloudErr.message });
       }
@@ -932,9 +1000,130 @@ function serveStatic(res, reqPath) {
   fs.createReadStream(fullPath).pipe(res);
 }
 
-const server = http.createServer(async (req, res) => {
-  const { pathname } = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+/* ---------------- Admin & Cohort Helpers ---------------- */
+function checkAdminAuth(req, res) {
+  if (!ADMIN_PASSCODE) return true;
+  const provided = req.headers['x-admin-passcode'] || '';
+  if (provided === ADMIN_PASSCODE) return true;
+  sendJson(res, 401, { error: 'Admin passcode required', authRequired: true });
+  return false;
+}
+
+function buildFallbackSyllabusDraft({ topic, totalDays, targetLevel, goal }) {
+  const days = Math.max(1, Math.min(30, Number(totalDays) || 4));
+  const cleanTopic = String(topic || 'Engineering Fundamentals').trim();
+  const modules = [];
+  for (let d = 1; d <= days; d++) {
+    const label =
+      d === 1
+        ? `Core Foundations & Architecture`
+        : d === days
+        ? `Production Troubleshooting & Mastery`
+        : `Hands-On Workflow Part ${d - 1}`;
+    modules.push({
+      number: d,
+      title: `Module ${d}: ${cleanTopic} — ${label}`,
+      objective:
+        d === days
+          ? `Debug real-world failures in ${cleanTopic} and pass the final assessment.`
+          : `Understand key mechanisms and practical commands for ${label.toLowerCase()}.`,
+      dayTarget: d,
+      dailyGoal:
+        d === days
+          ? `Review weak areas, watch Module ${d} video, and pass the final post-assessment.`
+          : `Watch Module ${d} video, practice the lab, and complete the Day ${d} mini-test.`,
+      quizQuestionsCount: 3,
+    });
+  }
+  return {
+    title: cleanTopic,
+    topic: cleanTopic,
+    description: goal || `Structured ${days}-day adaptive training plan covering ${cleanTopic}.`,
+    targetLevel: targetLevel || 'Intermediate',
+    totalDays: days,
+    passingScore: 80,
+    testFrequency: 'daily',
+    modules,
+  };
+}
+
+async function handleSyllabusDraft(req, res) {
+  const body = await readJsonBody(req);
+  const topic = String(body.topic || '').trim();
+  if (!topic) return sendJson(res, 400, { error: 'Topic is required' });
+  const totalDays = Math.max(1, Math.min(30, Number(body.totalDays) || 4));
+  const targetLevel = String(body.targetLevel || 'Intermediate').trim();
+  const goal = String(body.goal || '').trim();
+
+  const prompt = `You are a Principal Engineering Curriculum Designer.
+Draft a structured ${totalDays}-day engineering training syllabus.
+- Topic: ${topic}
+- Audience / Level: ${targetLevel}
+- Training Goal: ${goal || 'Practical hands-on production readiness'}
+
+Return ONLY valid JSON matching:
+{
+  "title": "${topic}",
+  "topic": "${topic}",
+  "description": "1-2 sentence overview",
+  "targetLevel": "${targetLevel}",
+  "totalDays": ${totalDays},
+  "passingScore": 80,
+  "testFrequency": "daily",
+  "modules": [
+    {
+      "number": 1,
+      "title": "Module 1: Short Title",
+      "objective": "Clear measurable learning objective",
+      "dayTarget": 1,
+      "dailyGoal": "Actionable daily target including video/lab + frequent mini-test",
+      "quizQuestionsCount": 3
+    }
+  ]
+}
+Include ${totalDays} modules (1 per day).`;
+
   try {
+    let raw = null;
+    if (LLM_API_KEY) {
+      const content = await callCloudLlm([{ role: 'user', content: prompt }], {
+        temperature: 0.3,
+        jsonMode: true,
+      });
+      raw = JSON.parse(content);
+    } else if (LLM_MODE !== 'cloud') {
+      const r = await fetchWithTimeout(`${DEFAULT_OLLAMA_URL.replace(/\/$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: body.model || DEFAULT_OLLAMA_MODEL,
+          stream: false,
+          format: 'json',
+          options: { temperature: 0.3 },
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      }, 90000);
+      if (r.ok) {
+        const d = await r.json();
+        raw = JSON.parse(d?.message?.content || '{}');
+      }
+    }
+    if (raw && Array.isArray(raw.modules) && raw.modules.length) {
+      return sendJson(res, 200, { draft: raw, source: LLM_API_KEY ? 'cloud-llm' : 'ollama' });
+    }
+  } catch {}
+
+  return sendJson(res, 200, {
+    draft: buildFallbackSyllabusDraft({ topic, totalDays, targetLevel, goal }),
+    source: 'template-fallback',
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const { pathname, searchParams } = urlObj;
+  try {
+    // Health & core chat/video
     if (pathname === '/api/health' && req.method === 'GET') return await handleHealth(res);
     if (pathname === '/api/chat' && req.method === 'POST') return await handleChat(req, res);
     if (pathname === '/api/video/generate' && req.method === 'POST') return await handleVideoGenerate(req, res);
@@ -946,6 +1135,89 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/videos/') && req.method === 'GET') {
       return serveVideoWithRange(req, res, path.join(VIDEOS_DIR, path.basename(pathname)));
     }
+
+    // Learner assignment, daily targets & frequent tests
+    if (pathname === '/api/learner/context' && req.method === 'GET') {
+      const assign = searchParams.get('assign') || '';
+      const learner = searchParams.get('learner') || '';
+      const ctx = store.getLearnerContext(assign, learner);
+      return ctx ? sendJson(res, 200, ctx) : sendJson(res, 404, { error: 'Assignment not found' });
+    }
+    if (pathname === '/api/learner/assignments' && req.method === 'GET') {
+      const learner = searchParams.get('learner') || searchParams.get('email') || '';
+      return sendJson(res, 200, store.getAssignmentsForLearner(learner));
+    }
+    if (pathname === '/api/learner/daily-target/toggle' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const updated = store.toggleDailyTarget(b.assignmentId, b.learnerId, b.day, b.completed);
+      return sendJson(res, 200, { progress: updated });
+    }
+    if (pathname === '/api/learner/test/record' && req.method === 'POST') {
+      const b = await readJsonBody(req);
+      const updated = store.recordTestResult(b.assignmentId, b.learnerId, b);
+      return sendJson(res, 200, { progress: updated });
+    }
+
+    // Admin auth status (public)
+    if (pathname === '/api/admin/auth-status' && req.method === 'GET') {
+      return sendJson(res, 200, { required: Boolean(ADMIN_PASSCODE) });
+    }
+
+    // Protected Admin APIs
+    if (pathname.startsWith('/api/admin/')) {
+      if (!checkAdminAuth(req, res)) return;
+
+      if (pathname === '/api/admin/overview' && req.method === 'GET') {
+        return sendJson(res, 200, store.getAdminOverview());
+      }
+      if (pathname === '/api/admin/syllabus/draft' && req.method === 'POST') {
+        return await handleSyllabusDraft(req, res);
+      }
+      if (pathname === '/api/admin/syllabi' && req.method === 'POST') {
+        const b = await readJsonBody(req);
+        return sendJson(res, 201, store.createSyllabus(b));
+      }
+      if (pathname.startsWith('/api/admin/syllabi/') && req.method === 'DELETE') {
+        store.deleteSyllabus(pathname.split('/').pop());
+        return sendJson(res, 200, { ok: true });
+      }
+      if (pathname === '/api/admin/groups' && req.method === 'POST') {
+        const b = await readJsonBody(req);
+        return sendJson(res, 201, store.createGroup(b));
+      }
+      if (pathname.match(/^\/api\/admin\/groups\/[^/]+\/members$/) && req.method === 'POST') {
+        const groupId = pathname.split('/')[4];
+        const b = await readJsonBody(req);
+        return sendJson(res, 200, store.addMembersToGroup(groupId, b.members || b.emails || []));
+      }
+      if (pathname.startsWith('/api/admin/groups/') && req.method === 'DELETE') {
+        store.deleteGroup(pathname.split('/').pop());
+        return sendJson(res, 200, { ok: true });
+      }
+      if (pathname === '/api/admin/learners' && req.method === 'POST') {
+        const b = await readJsonBody(req);
+        return sendJson(res, 201, store.upsertLearner(b));
+      }
+      if (pathname.startsWith('/api/admin/learners/') && req.method === 'DELETE') {
+        store.deleteLearner(pathname.split('/').pop());
+        return sendJson(res, 200, { ok: true });
+      }
+      if (pathname === '/api/admin/assignments' && req.method === 'POST') {
+        const b = await readJsonBody(req);
+        return sendJson(res, 201, store.createAssignment(b));
+      }
+      if (pathname.startsWith('/api/admin/assignments/') && req.method === 'DELETE') {
+        store.deleteAssignment(pathname.split('/').pop());
+        return sendJson(res, 200, { ok: true });
+      }
+      return sendJson(res, 404, { error: 'Admin endpoint not found' });
+    }
+
+    // Friendly /admin route
+    if (pathname === '/admin' || pathname === '/admin/') {
+      return serveStatic(res, '/admin.html');
+    }
+
     return serveStatic(res, pathname);
   } catch (err) {
     return sendJson(res, 500, { error: err.message });

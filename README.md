@@ -14,6 +14,7 @@ An open-source, interactive AI technical trainer that probes engineers back-and-
   - **Local HD `.mp4` renderer** (`Pillow` + `edge-tts` neural voices / macOS `say` + `ffmpeg`).
   - **Interactive Slide Player** (works immediately in any browser with zero extra installs).
 - **Post-Training Assessment & Mastery Report** — Compares diagnostic baseline vs. final score with pass/fail status, delta, and retake flow.
+- **Admin Console (`/admin`)** — Propose custom syllabi (**with AI auto-drafting**), create cohorts/groups or individual learners, assign training plans with daily minute targets & frequent test cadences (`daily`, `per_module`, `every_2_days`), share one-click learner invite links (`/?assign=...&learner=...`), monitor live scores & daily target completion, and export CSV reports. Protect with optional `ADMIN_PASSCODE`.
 - **Dual-Mode Backend** — Zero npm dependencies:
   - **Local / Self-Hosted:** `n8n` + `Ollama` (private, offline, \$0/mo).
   - **Cloud / Free Tier:** Any OpenAI-compatible API (`Groq`, `OpenRouter`, `Google Gemini`) via `LLM_API_KEY` — no GPU or n8n required.
