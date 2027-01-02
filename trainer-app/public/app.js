@@ -96,6 +96,8 @@
     text = text.replace(/\*([^*]+)\*/g, '<em>$1</em>');
     text = text.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
     text = text.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
+    text = text.replace(/^---+$/gm, '<hr>');
+    text = text.replace(/^&gt;\s+(.+)$/gm, '<blockquote>$1</blockquote>');
     text = text.replace(/^-\s+(.+)$/gm, '<li>$1</li>');
     text = text.replace(/(<li>.*<\/li>\n?)+/g, (m) => `<ul>${m}</ul>`);
     text = text.replace(/^\d+\.\s+(.+)$/gm, '<li>$1</li>');
@@ -104,7 +106,7 @@
       .map((chunk) => {
         const trimmed = chunk.trim();
         if (!trimmed) return '';
-        if (/^<(h2|h3|ul|ol|pre)/.test(trimmed) || trimmed.startsWith('@@CODEBLOCK_')) {
+        if (/^<(h2|h3|ul|ol|pre|hr|blockquote)/.test(trimmed) || trimmed.startsWith('@@CODEBLOCK_')) {
           return trimmed;
         }
         return `<p>${trimmed.replace(/\n/g, '<br>')}</p>`;
@@ -261,6 +263,28 @@
     if (el) el.remove();
   }
 
+  async function fetchJsonSafe(url, options = {}) {
+    const res = await fetch(url, options);
+    const raw = await res.text();
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      const isHtml = /^\s*<!doctype|^\s*<html/i.test(raw);
+      return {
+        ok: false,
+        status: res.status,
+        isHtmlError: isHtml,
+        data: {
+          error: isHtml
+            ? `Server is waking up or temporarily unavailable (HTTP ${res.status}). Please retry in a few seconds.`
+            : raw.slice(0, 220) || `Unexpected non-JSON response (HTTP ${res.status}).`,
+        },
+      };
+    }
+    return { ok: res.ok, status: res.status, isHtmlError: false, data };
+  }
+
   async function sendMessage(text) {
     const clean = String(text || '').trim();
     if (!clean) return;
@@ -268,28 +292,49 @@
     $('chat-input').value = '';
     $('btn-send').disabled = true;
 
+    const priorHistory = appState.messages.slice(-14);
+    const stateSnapshot = { ...appState.learner };
+
     appState.messages.push({ role: 'user', content: clean });
     renderMessages();
     appendTyping();
     saveState();
 
+    const payload = JSON.stringify({
+      sessionId: appState.sessionId,
+      chatInput: clean,
+      n8nChatUrl: appState.settings.n8nChatUrl,
+      stateSnapshot,
+      history: priorHistory,
+    });
+
     try {
-      const res = await fetch('/api/chat', {
+      let result = await fetchJsonSafe('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: appState.sessionId,
-          chatInput: clean,
-          n8nChatUrl: appState.settings.n8nChatUrl,
-        }),
+        body: payload,
       });
-      const data = await res.json();
+
+      // Auto-retry once if Render Free returned a transient HTML wake-up/502 page
+      if (!result.ok && result.isHtmlError) {
+        showBanner('Server is waking up — retrying automatically...');
+        await new Promise((r) => setTimeout(r, 2500));
+        result = await fetchJsonSafe('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+        });
+      }
+
       removeTyping();
 
-      if (!res.ok) {
-        showBanner(data.error || 'Request to n8n failed.');
+      if (!result.ok) {
+        showBanner(result.data?.error || 'Request failed.');
         return;
       }
+
+      showBanner('');
+      const data = result.data;
 
       const reply = data.output || data.reply || 'No response received.';
       appState.messages.push({ role: 'assistant', content: reply });
@@ -384,7 +429,7 @@
     updateRenderProgress('scripting', 12, 'Generating lesson script & visual storyboard...');
 
     try {
-      const startRes = await fetch('/api/video/generate', {
+      const startRes = await fetchJsonSafe('/api/video/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -400,15 +445,19 @@
           ttsEngine: appState.settings.ttsEngine,
         }),
       });
-      const startData = await startRes.json();
+      const startData = startRes.data;
       if (!startRes.ok) throw new Error(startData.error || 'Could not start video job');
 
       const jobId = startData.jobId;
       let done = false;
       while (!done) {
         await new Promise((r) => setTimeout(r, 900));
-        const stRes = await fetch(`/api/video/status/${jobId}`);
-        const job = await stRes.json();
+        const stRes = await fetchJsonSafe(`/api/video/status/${jobId}`);
+        if (!stRes.ok) {
+          if (stRes.isHtmlError) continue;
+          throw new Error(stRes.data?.error || 'Could not poll video status');
+        }
+        const job = stRes.data;
         updateRenderProgress(job.stage, job.progress || 0, job.message || '');
 
         if (job.stage === 'ready') {
@@ -585,8 +634,9 @@
 
   async function loadVideoLibrary() {
     try {
-      const res = await fetch('/api/videos');
-      const data = await res.json();
+      const res = await fetchJsonSafe('/api/videos');
+      if (!res.ok) return;
+      const data = res.data;
       const grid = $('video-library');
       if (!data.videos || !data.videos.length) {
         grid.innerHTML = `<div class="muted small">No generated videos yet.</div>`;
@@ -608,8 +658,9 @@
 
   async function checkHealth() {
     try {
-      const res = await fetch('/api/health');
-      const data = await res.json();
+      const res = await fetchJsonSafe('/api/health');
+      if (!res.ok) return;
+      const data = res.data;
       const { n8n, ollama, video } = data.services;
 
       $('dot-n8n').className = 'dot ' + (n8n.up ? 'ok' : 'err');

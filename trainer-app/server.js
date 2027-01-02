@@ -39,7 +39,7 @@ const DEFAULT_OLLAMA_MODEL =
 const LLM_MODE = String(process.env.LLM_MODE || 'auto').toLowerCase(); // auto | n8n | cloud
 const LLM_API_BASE = (process.env.LLM_API_BASE || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
 const LLM_API_KEY = process.env.LLM_API_KEY || '';
-const LLM_MODEL = process.env.LLM_MODEL || 'llama-3.3-70b-versatile';
+const LLM_MODEL = process.env.LLM_MODEL || 'openai/gpt-oss-120b';
 
 fs.mkdirSync(VIDEOS_DIR, { recursive: true });
 
@@ -193,10 +193,10 @@ async function callCloudLlm(messages, { temperature = 0.4, jsonMode = false } = 
 }
 
 /* ---------------- Standalone Cloud State Machine ---------------- */
-function getOrCreateCloudSession(sessionId, cfg = {}) {
+function getOrCreateCloudSession(sessionId, cfg = {}, hydrate = null, history = null) {
   if (!cloudSessions.has(sessionId)) {
     const modulesCount = Number(cfg.modulesCount) || 3;
-    cloudSessions.set(sessionId, {
+    const base = {
       sessionId,
       phase: 'onboarding',
       topic: '',
@@ -219,7 +219,33 @@ function getOrCreateCloudSession(sessionId, cfg = {}) {
       passed: false,
       attempts: 0,
       history: [],
-    });
+    };
+    // Re-hydrate from browser localStorage if server slept/restarted (e.g., Render Free)
+    if (hydrate && typeof hydrate === 'object') {
+      if (hydrate.phase) base.phase = String(hydrate.phase);
+      if (hydrate.topic) base.topic = String(hydrate.topic);
+      if (hydrate.level) base.level = String(hydrate.level);
+      if (hydrate.diagnosticScore !== null && hydrate.diagnosticScore !== undefined) {
+        base.diagnosticScore = Number(hydrate.diagnosticScore);
+      }
+      if (hydrate.diagnosticAsked != null) base.diagnosticAsked = Number(hydrate.diagnosticAsked) || 0;
+      if (Array.isArray(hydrate.weakAreas)) base.weakAreas = hydrate.weakAreas.map(String);
+      if (Array.isArray(hydrate.modules)) base.modules = hydrate.modules.map(String);
+      if (hydrate.currentModule != null) base.currentModule = Number(hydrate.currentModule) || 0;
+      if (hydrate.totalModules) base.totalModules = Number(hydrate.totalModules) || modulesCount;
+      if (hydrate.postScore !== null && hydrate.postScore !== undefined) {
+        base.postScore = Number(hydrate.postScore);
+      }
+      if (hydrate.postAsked != null) base.postAsked = Number(hydrate.postAsked) || 0;
+      if (typeof hydrate.passed === 'boolean') base.passed = hydrate.passed;
+    }
+    if (Array.isArray(history) && history.length) {
+      base.history = history
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .slice(-14)
+        .map((m) => ({ role: m.role, content: m.content }));
+    }
+    cloudSessions.set(sessionId, base);
   }
   return cloudSessions.get(sessionId);
 }
@@ -383,14 +409,14 @@ function applyStateMarker(state, rawOutput, passingScore = 80) {
   };
 }
 
-async function handleCloudChat(sessionId, chatInput, cfg) {
+async function handleCloudChat(sessionId, chatInput, cfg, hydrate = null, history = null) {
   const lower = chatInput.trim().toLowerCase();
   if (lower === '/reset' || lower === 'reset' || lower === 'start over') {
     cloudSessions.delete(sessionId);
     const fresh = getOrCreateCloudSession(sessionId, cfg);
     return applyStateMarker(fresh, 'Session reset! Which engineering topic would you like to master today?');
   }
-  const state = getOrCreateCloudSession(sessionId, cfg);
+  const state = getOrCreateCloudSession(sessionId, cfg, hydrate, history);
   if (lower === '/status') {
     return applyStateMarker(
       state,
@@ -624,7 +650,13 @@ async function handleChat(req, res) {
   // Forced cloud mode
   if (LLM_MODE === 'cloud' && LLM_API_KEY) {
     try {
-      const result = await handleCloudChat(sessionId, chatInput, body.config || {});
+      const result = await handleCloudChat(
+        sessionId,
+        chatInput,
+        body.config || {},
+        body.stateSnapshot || null,
+        body.history || null
+      );
       return sendJson(res, 200, result);
     } catch (err) {
       return sendJson(res, 502, { error: err.message });
@@ -645,7 +677,13 @@ async function handleChat(req, res) {
     const text = await upstream.text();
     if (!upstream.ok) {
       if (LLM_MODE === 'auto' && LLM_API_KEY) {
-        const result = await handleCloudChat(sessionId, chatInput, body.config || {});
+        const result = await handleCloudChat(
+          sessionId,
+          chatInput,
+          body.config || {},
+          body.stateSnapshot || null,
+          body.history || null
+        );
         return sendJson(res, 200, result);
       }
       return sendJson(res, upstream.status === 404 ? 503 : 502, {
@@ -662,7 +700,13 @@ async function handleChat(req, res) {
   } catch (err) {
     if (LLM_MODE === 'auto' && LLM_API_KEY) {
       try {
-        const result = await handleCloudChat(sessionId, chatInput, body.config || {});
+        const result = await handleCloudChat(
+          sessionId,
+          chatInput,
+          body.config || {},
+          body.stateSnapshot || null,
+          body.history || null
+        );
         return sendJson(res, 200, result);
       } catch (cloudErr) {
         return sendJson(res, 502, { error: cloudErr.message });
